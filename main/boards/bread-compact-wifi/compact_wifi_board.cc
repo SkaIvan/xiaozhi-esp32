@@ -66,8 +66,7 @@ private:
 
     bool radio_active_ = false;
     bool radio_pending_ = false;
-    int64_t radio_start_at_us_ = 0;
-    int current_station_ = 0;
+    int current_station_ = 0; // 0 = Монте-Карло, 1 = Ретро FM, 2 = Радио Рекорд
 
     lv_color_t ColBg() { return lv_color_white(); }
     lv_color_t ColFg() { return lv_color_black(); }
@@ -291,12 +290,15 @@ private:
         }
     }
 
-    void StartPendingRadioNow() {
-        auto& app = Application::GetInstance();
-        if (app.GetDeviceState() != kDeviceStateIdle) {
-            app.ToggleChatState();
-        }
-        GetAudioCodec()->EnableInput(false);
+    void StartRadioNow(int idx) {
+        if (idx < 0 || idx > 2) idx = 0;
+        current_station_ = idx;
+        radio_pending_ = false;
+        radio_active_ = true;
+
+        auto codec = GetAudioCodec();
+        codec->EnableInput(false);
+        codec->EnableOutput(true);
 
         std::string url = "";
         if (current_station_ == 0) {
@@ -309,26 +311,33 @@ private:
             url = "http://radiorecord.";
             url += "hostingradio.ru/rr_main128.mp3";
         }
-        radio_pending_ = false;
-        radio_active_ = true;
         RadioPlayer::GetInstance().Play(url);
+    }
+
+    void StopRadio() {
+        radio_pending_ = false;
+        radio_active_ = false;
+        RadioPlayer::GetInstance().Stop();
+        GetAudioCodec()->EnableInput(true);
     }
 
     void UpdateCustomScreenUI() {
         auto& app = Application::GetInstance();
         DeviceState state = app.GetDeviceState();
 
-        if (radio_pending_ && esp_timer_get_time() >= radio_start_at_us_) {
-            StartPendingRadioNow();
-            state = app.GetDeviceState();
+        // Ждём, пока вы сами завершите сессию разговора (state станет Idle), и сразу запускаем заказанное радио!
+        if (radio_pending_ && state == kDeviceStateIdle) {
+            StartRadioNow(current_station_);
         }
 
+        // Пока играет радио — удерживаем микрофон выключенным и динамик включённым
         if (radio_active_) {
-            if (GetAudioCodec()->input_enabled()) {
-                GetAudioCodec()->EnableInput(false);
+            auto codec = GetAudioCodec();
+            if (codec->input_enabled()) {
+                codec->EnableInput(false);
             }
-            if (state == kDeviceStateListening) {
-                app.StopListening();
+            if (!codec->output_enabled()) {
+                codec->EnableOutput(true);
             }
         }
 
@@ -395,20 +404,6 @@ private:
         UpdateCustomScreenUI();
     }
 
-    void QueueRadioStation(int idx) {
-        if (idx < 0 || idx > 2) idx = 0;
-        current_station_ = idx;
-        radio_pending_ = true;
-        radio_start_at_us_ = esp_timer_get_time() + 2500000LL;
-    }
-
-    void StopRadio() {
-        radio_pending_ = false;
-        radio_active_ = false;
-        RadioPlayer::GetInstance().Stop();
-        GetAudioCodec()->EnableInput(true);
-    }
-
     void InitializeDisplayI2c() {
         i2c_master_bus_config_t bus_config = {
             .i2c_port = (i2c_port_t)0,
@@ -472,14 +467,16 @@ private:
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
     }
+
     void InitializeButtons() {
+        // 1 короткий тап: если радио играет — выключает его; иначе запускает/завершает чат-сессию
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
                 return;
             }
-            if (radio_active_ || radio_pending_) {
+            if (radio_active_) {
                 StopRadio();
                 SwitchScreen(0);
                 return;
@@ -489,16 +486,26 @@ private:
             app.ToggleChatState();
         });
 
+        // Двойной тап: переключение экранов (Глазки -> Часы -> Погода)
         boot_button_.OnDoubleClick([this]() {
             SwitchScreen();
         });
 
+        // Удержание кнопки: включить/выключить радио напрямую (и отключить микрофон)
         boot_button_.OnLongPress([this]() {
-            SwitchScreen();
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() != kDeviceStateIdle) {
+                return;
+            }
+            if (radio_active_) {
+                StopRadio();
+            } else {
+                StartRadioNow(current_station_);
+            }
         });
 
         touch_button_.OnPressDown([this]() {
-            if (radio_active_ || radio_pending_) StopRadio();
+            if (radio_active_) StopRadio();
             GetAudioCodec()->EnableInput(true);
             SwitchScreen(0);
             Application::GetInstance().StartListening();
@@ -550,18 +557,20 @@ private:
             });
 
         mcp_server.AddTool("self.radio.station",
-            "Play Russian radio station by index: 0 = Monte Carlo, 1 = Retro FM, 2 = Radio Record.",
+            "Select and queue Russian radio station after chat ends: 0 = Monte Carlo, 1 = Retro FM, 2 = Radio Record.",
             PropertyList({
                 Property("index", kPropertyTypeInteger)
             }),
             [this](const PropertyList& properties) -> ReturnValue {
                 int idx = properties["index"].value<int>();
-                QueueRadioStation(idx);
+                if (idx < 0 || idx > 2) idx = 0;
+                current_station_ = idx;
+                radio_pending_ = true;
                 return true;
             });
 
         mcp_server.AddTool("self.radio.play",
-            "Play online internet radio stream (Monte Carlo, Retro FM, Radio Record or custom URL).",
+            "Play online internet radio stream after chat ends (Monte Carlo, Retro FM, Radio Record).",
             PropertyList({
                 Property("url", kPropertyTypeString)
             }),
@@ -571,14 +580,13 @@ private:
                 std::transform(low.begin(), low.end(), low.begin(), ::tolower);
 
                 if (low.find("retro") != std::string::npos || low.find("ретро") != std::string::npos) {
-                    QueueRadioStation(1);
+                    current_station_ = 1;
                 } else if (low.find("record") != std::string::npos || low.find("рекорд") != std::string::npos) {
-                    QueueRadioStation(2);
-                } else if (low.find("monte") != std::string::npos || low.find("монте") != std::string::npos || low.find("http") != 0) {
-                    QueueRadioStation(0);
-                } else {
-                    QueueRadioStation(current_station_);
+                    current_station_ = 2;
+                } else if (low.find("monte") != std::string::npos || low.find("монте") != std::string::npos) {
+                    current_station_ = 0;
                 }
+                radio_pending_ = true;
                 return true;
             });
 
@@ -640,3 +648,5 @@ public:
 };
 
 DECLARE_BOARD(CompactWifiBoard);
+
+
