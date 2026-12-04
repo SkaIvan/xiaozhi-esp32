@@ -31,7 +31,7 @@ jobs:
         id: select
         shell: bash
         run: |
-          echo 'variants=[{"board":"bread-compact-wifi","name":"bread-compact-wifi-128x64","ci_build_options":{"wake_word":"wn9_alexa"}}]' >> "$GITHUB_OUTPUT"
+          echo 'variants=[{"board":"bread-compact-wifi","name":"bread-compact-wifi-128x64","ci_build_options":{"sdkconfig_append":["CONFIG_SR_WN_WN9_ALEXA=y"]}}]' >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.ci_name || matrix.full_name }}
@@ -73,4 +73,3 @@ jobs:
             build/xiaozhi.bin
             build/flash_args
           if-no-files-found: error
-
