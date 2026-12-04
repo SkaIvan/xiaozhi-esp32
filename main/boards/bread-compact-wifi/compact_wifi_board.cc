@@ -224,7 +224,6 @@ private:
             xTaskCreate(WeatherTask, "weather_task", 8192, this, 2, NULL);
         }
     }
-
     void SetEyesVisible(bool vis) {
         if (vis) {
             lv_obj_clear_flag(eye_l_, LV_OBJ_FLAG_HIDDEN);
@@ -294,8 +293,9 @@ private:
 
     void StartPendingRadioNow() {
         auto& app = Application::GetInstance();
-        // Закрываем аудиоканал диалога Xiaozhi, чтобы освободить динамик для радио и остановить прослушивание
-        app.CloseAudioChannel();
+        if (app.GetDeviceState() != kDeviceStateIdle) {
+            app.ToggleChatState();
+        }
         GetAudioCodec()->EnableInput(false);
 
         std::string url = "";
@@ -318,20 +318,17 @@ private:
         auto& app = Application::GetInstance();
         DeviceState state = app.GetDeviceState();
 
-        // Если заказано включение радио и прошла пауза после речи питомца — закрываем чат и запускаем поток
         if (radio_pending_ && esp_timer_get_time() >= radio_start_at_us_) {
             StartPendingRadioNow();
             state = app.GetDeviceState();
         }
 
-        // Пока активно радио — удерживаем микрофон выключенным и не даём чату перехватить звук
         if (radio_active_) {
             if (GetAudioCodec()->input_enabled()) {
                 GetAudioCodec()->EnableInput(false);
             }
-            if (state != kDeviceStateIdle) {
-                app.CloseAudioChannel();
-                state = kDeviceStateIdle;
+            if (state == kDeviceStateListening) {
+                app.StopListening();
             }
         }
 
@@ -402,7 +399,6 @@ private:
         if (idx < 0 || idx > 2) idx = 0;
         current_station_ = idx;
         radio_pending_ = true;
-        // Даём питомцу 2.5 секунды произнести "Включаю радио", затем закрываем чат и запускаем поток
         radio_start_at_us_ = esp_timer_get_time() + 2500000LL;
     }
 
@@ -476,7 +472,6 @@ private:
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
     }
-
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
@@ -645,4 +640,3 @@ public:
 };
 
 DECLARE_BOARD(CompactWifiBoard);
-
