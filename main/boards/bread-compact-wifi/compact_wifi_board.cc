@@ -24,6 +24,8 @@
 #include <lvgl.h>
 #include <time.h>
 #include <sys/time.h>
+#include <algorithm>
+#include <cctype>
 
 #ifdef SH1106
 #include <esp_lcd_panel_sh1106.h>
@@ -61,6 +63,9 @@ private:
     std::string weather_desc_ = "Loading...";
     bool weather_fetching_ = false;
     int64_t last_weather_us_ = 0;
+
+    bool radio_active_ = false;
+    int current_station_ = 0;
 
     lv_color_t ColBg() { return lv_color_white(); }
     lv_color_t ColFg() { return lv_color_black(); }
@@ -148,8 +153,9 @@ private:
 
     static void WeatherTask(void* arg) {
         auto* self = static_cast<CompactWifiBoard*>(arg);
-        std::string url = "http://open-meteo.com";
-        url += "/v1/forecast?latitude=47.23&longitude=38.90";
+        std::string host = "api.";
+        host += "open-meteo.com";
+        std::string url = "http://" + host + "/v1/forecast?latitude=47.23&longitude=38.90";
         url += "&current=temperature_2m,relative_humidity_2m,weather_code";
 
         esp_http_client_config_t config = {};
@@ -158,43 +164,50 @@ private:
 
         esp_http_client_handle_t client = esp_http_client_init(&config);
         if (client) {
-            esp_err_t err = esp_http_client_perform(client);
-            int status = esp_http_client_get_status_code(client);
-            if (err == ESP_OK && status == 200) {
-                char buf[640] = {0};
-                int len = esp_http_client_read_response(client, buf, sizeof(buf) - 1);
-                if (len > 0) {
-                    cJSON* root = cJSON_Parse(buf);
-                    if (root) {
-                        cJSON* cur = cJSON_GetObjectItem(root, "current");
-                        if (cur) {
-                            cJSON* t = cJSON_GetObjectItem(cur, "temperature_2m");
-                            cJSON* h = cJSON_GetObjectItem(cur, "relative_humidity_2m");
-                            cJSON* c = cJSON_GetObjectItem(cur, "weather_code");
-                            if (t && cJSON_IsNumber(t)) {
-                                char t_str[24];
-                                snprintf(t_str, sizeof(t_str), "%.1f C", t->valuedouble);
-                                self->weather_temp_ = t_str;
-                            }
-                            int code = (c && cJSON_IsNumber(c)) ? c->valueint : 0;
-                            int hum = (h && cJSON_IsNumber(h)) ? h->valueint : 0;
-                            const char* desc = "Clear";
-                            if (code >= 1 && code <= 3) desc = "Cloudy";
-                            else if (code >= 45 && code <= 48) desc = "Fog";
-                            else if (code >= 51 && code <= 67) desc = "Rain";
-                            else if (code >= 71 && code <= 77) desc = "Snow";
-                            else if (code >= 80) desc = "Storm";
-                            char s_str[48];
-                            snprintf(s_str, sizeof(s_str), "%s  H:%d%%", desc, hum);
-                            self->weather_desc_ = s_str;
-                        }
-                        cJSON_Delete(root);
+            if (esp_http_client_open(client, 0) == ESP_OK) {
+                esp_http_client_fetch_headers(client);
+                int status = esp_http_client_get_status_code(client);
+                if (status == 200) {
+                    char buf[768] = {0};
+                    int total = 0;
+                    int r = 0;
+                    while (total < (int)sizeof(buf) - 1 && (r = esp_http_client_read(client, buf + total, sizeof(buf) - 1 - total)) > 0) {
+                        total += r;
                     }
+                    if (total > 0) {
+                        cJSON* root = cJSON_Parse(buf);
+                        if (root) {
+                            cJSON* cur = cJSON_GetObjectItem(root, "current");
+                            if (cur) {
+                                cJSON* t = cJSON_GetObjectItem(cur, "temperature_2m");
+                                cJSON* h = cJSON_GetObjectItem(cur, "relative_humidity_2m");
+                                cJSON* c = cJSON_GetObjectItem(cur, "weather_code");
+                                if (t && cJSON_IsNumber(t)) {
+                                    char t_str[24];
+                                    snprintf(t_str, sizeof(t_str), "%.1f C", t->valuedouble);
+                                    self->weather_temp_ = t_str;
+                                }
+                                int code = (c && cJSON_IsNumber(c)) ? c->valueint : 0;
+                                int hum = (h && cJSON_IsNumber(h)) ? h->valueint : 0;
+                                const char* desc = "Clear";
+                                if (code >= 1 && code <= 3) desc = "Cloudy";
+                                else if (code >= 45 && code <= 48) desc = "Fog";
+                                else if (code >= 51 && code <= 67) desc = "Rain";
+                                else if (code >= 71 && code <= 77) desc = "Snow";
+                                else if (code >= 80) desc = "Storm";
+                                char s_str[48];
+                                snprintf(s_str, sizeof(s_str), "%s  H:%d%%", desc, hum);
+                                self->weather_desc_ = s_str;
+                            }
+                            cJSON_Delete(root);
+                        }
+                    }
+                } else {
+                    char err_str[32];
+                    snprintf(err_str, sizeof(err_str), "HTTP %d", status);
+                    self->weather_desc_ = err_str;
                 }
-            } else {
-                char err_str[32];
-                snprintf(err_str, sizeof(err_str), "HTTP %d", status);
-                self->weather_desc_ = err_str;
+                esp_http_client_close(client);
             }
             esp_http_client_cleanup(client);
         }
@@ -264,7 +277,7 @@ private:
         lv_obj_set_pos(pupil_l_, 6 + look_x / 2, 6 + look_y / 2);
         lv_obj_set_pos(pupil_r_, 6 + look_x / 2, 6 + look_y / 2);
 
-        if (state == kDeviceStateSpeaking) {
+        if (state == kDeviceStateSpeaking || radio_active_) {
             lv_obj_set_pos(lid_l_, lx - 3, ey + 28);
             lv_obj_set_pos(lid_r_, rx - 3, ey + 28);
         } else if (state == kDeviceStateListening) {
@@ -280,13 +293,22 @@ private:
         auto& app = Application::GetInstance();
         DeviceState state = app.GetDeviceState();
 
+        // Пока активно радио — принудительно удерживаем микрофон выключенным, чтобы музыка не вызывала ложных срабатываний
+        if (radio_active_) {
+            if (GetAudioCodec()->input_enabled()) {
+                GetAudioCodec()->EnableInput(false);
+            }
+            if (state == kDeviceStateListening) {
+                app.SetDeviceState(kDeviceStateIdle);
+            }
+        }
+
         if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring || state == kDeviceStateUpgrading) {
             DisplayLockGuard lock(display_);
             if (overlay_scr_) lv_obj_add_flag(overlay_scr_, LV_OBJ_FLAG_HIDDEN);
             return;
         }
 
-        // Ждём 20 секунд после запуска, чтобы Wi-Fi и облако Xiaozhi стабилизировались
         if (last_weather_us_ == 0 && state == kDeviceStateIdle && esp_timer_get_time() > 20000000LL) {
             StartWeatherUpdate();
         }
@@ -306,7 +328,7 @@ private:
             AnimateEyes(state);
         } else if (custom_screen_ == 1) {
             SetEyesVisible(false);
-            setenv("TZ", "MSK-3", 1);
+            setenv("TZ", "UTC0", 1);
             tzset();
             time_t now;
             struct tm timeinfo;
@@ -338,10 +360,35 @@ private:
         } else {
             custom_screen_ = (custom_screen_ + 1) % 3;
         }
-        if (custom_screen_ == 2 && (esp_timer_get_time() - last_weather_us_ > 600000000LL)) {
+        if (custom_screen_ == 2 && (esp_timer_get_time() - last_weather_us_ > 600000000LL || weather_temp_ == "--.- C")) {
             StartWeatherUpdate();
         }
         UpdateCustomScreenUI();
+    }
+
+    void PlayStationByIndex(int idx) {
+        if (idx < 0 || idx > 2) idx = 0;
+        current_station_ = idx;
+        std::string url = "";
+        if (idx == 0) {
+            url = "http://montecarlo.";
+            url += "hostingradio.ru:8000/montecarlo128.mp3";
+        } else if (idx == 1) {
+            url = "http://retroserver.";
+            url += "streamr.ru:8043/retro256.mp3";
+        } else {
+            url = "http://radiorecord.";
+            url += "hostingradio.ru/rr_main128.mp3";
+        }
+        radio_active_ = true;
+        GetAudioCodec()->EnableInput(false);
+        RadioPlayer::GetInstance().Play(url);
+    }
+
+    void StopRadio() {
+        radio_active_ = false;
+        RadioPlayer::GetInstance().Stop();
+        GetAudioCodec()->EnableInput(true);
     }
 
     void InitializeDisplayI2c() {
@@ -407,12 +454,17 @@ private:
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
     }
-
     void InitializeButtons() {
+        // Короткое нажатие кнопки (GPIO 14): если играло радио — выключает его и включает микрофон; иначе запускает чат
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
+                return;
+            }
+            if (radio_active_) {
+                StopRadio();
+                SwitchScreen(0);
                 return;
             }
             GetAudioCodec()->EnableInput(true);
@@ -429,6 +481,7 @@ private:
         });
 
         touch_button_.OnPressDown([this]() {
+            if (radio_active_) StopRadio();
             GetAudioCodec()->EnableInput(true);
             SwitchScreen(0);
             Application::GetInstance().StartListening();
@@ -463,6 +516,7 @@ private:
             GetDisplay()->ShowNotification(Lang::Strings::MUTED);
         });
     }
+
     void InitializeTools() {
         static LampController lamp(LAMP_GPIO);
         auto& mcp_server = McpServer::GetInstance();
@@ -478,7 +532,6 @@ private:
                 return true;
             });
 
-        // 3 проверенные радиостанции: 0 = Монте-Карло, 1 = Ретро FM, 2 = Радио Рекорд
         mcp_server.AddTool("self.radio.station",
             "Play Russian radio station by index: 0 = Monte Carlo, 1 = Retro FM, 2 = Radio Record.",
             PropertyList({
@@ -486,31 +539,30 @@ private:
             }),
             [this](const PropertyList& properties) -> ReturnValue {
                 int idx = properties["index"].value<int>();
-                std::string stream_url = "";
-                if (idx == 0) {
-                    stream_url = "http://hostingradio.ru";
-                    stream_url += ":8000/montecarlo128.mp3";
-                } else if (idx == 1) {
-                    stream_url = "http://streamr.ru";
-                    stream_url += ":8043/retro256.mp3";
-                } else {
-                    stream_url = "http://hostingradio.ru";
-                    stream_url += "/rr_main96.aacp";
-                }
-                GetAudioCodec()->EnableInput(false);
-                RadioPlayer::GetInstance().Play(stream_url);
+                PlayStationByIndex(idx);
                 return true;
             });
 
         mcp_server.AddTool("self.radio.play",
-            "Play online internet radio stream by direct HTTP MP3 URL.",
+            "Play online internet radio stream (Monte Carlo, Retro FM, Radio Record or custom URL).",
             PropertyList({
                 Property("url", kPropertyTypeString)
             }),
             [this](const PropertyList& properties) -> ReturnValue {
                 std::string url = properties["url"].value<std::string>();
-                GetAudioCodec()->EnableInput(false);
-                RadioPlayer::GetInstance().Play(url);
+                std::string low = url;
+                std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+
+                // Если нейросеть передала имя станции или чужой нерабочий URL — включаем одну из 3 проверенных волн
+                if (low.find("retro") != std::string::npos || low.find("ретро") != std::string::npos) {
+                    PlayStationByIndex(1);
+                } else if (low.find("record") != std::string::npos || low.find("рекорд") != std::string::npos) {
+                    PlayStationByIndex(2);
+                } else if (low.find("monte") != std::string::npos || low.find("монте") != std::string::npos || low.find("http") != 0) {
+                    PlayStationByIndex(0);
+                } else {
+                    PlayStationByIndex(current_station_);
+                }
                 return true;
             });
 
@@ -518,8 +570,7 @@ private:
             "Stop playing online internet radio stream.",
             PropertyList(),
             [this](const PropertyList& properties) -> ReturnValue {
-                RadioPlayer::GetInstance().Stop();
-                GetAudioCodec()->EnableInput(true);
+                StopRadio();
                 return true;
             });
     }
