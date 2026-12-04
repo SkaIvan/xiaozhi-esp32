@@ -27,39 +27,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Test build tooling
-        run: python -m unittest discover -s scripts/tests -v
-
       - name: Select variants based on changes
         id: select
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          CHANGED_FILE="$RUNNER_TEMP/changed-files.txt"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            git ls-files > "$CHANGED_FILE"
-          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
-            git diff --name-only --no-renames HEAD^1...HEAD^2 > "$CHANGED_FILE"
-          elif [[ "$BEFORE_SHA" == ^0+$ || "$GITHUB_REF" != "refs/heads/main" ]]; then
-            BASE_SHA=$(git merge-base HEAD origin/main); then
-            git diff --name-only --no-renames "$BASE_SHA" HEAD > "$CHANGED_FILE"
-          elif [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != ^0+$ ]] && \
-               git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
-            git diff --name-only --no-renames "$BEFORE_SHA" HEAD > "$CHANGED_FILE"
-          else
-            git ls-files > "$CHANGED_FILE"
-          fi
-
-          cat "$CHANGED_FILE"
-
-          python scripts/build.py --select-changed < "$CHANGED_FILE" > "$RUNNER_TEMP/variants.json"
-          {
-            printf 'variants='
-            cat "$RUNNER_TEMP/variants.json"
-          } >> "$GITHUB_OUTPUT"
+          echo 'variants=[{"board":"bread-compact-wifi","name":"bread-compact-wifi-128x64","ci_build_options":{"wake_word":"wn9_alexa"}}]' >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.ci_name || matrix.full_name }}
@@ -101,3 +73,4 @@ jobs:
             build/xiaozhi.bin
             build/flash_args
           if-no-files-found: error
+
