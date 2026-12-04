@@ -18,6 +18,9 @@
 #include <esp_http_client.h>
 #include <esp_crt_bundle.h>
 #include <esp_timer.h>
+#include <esp_random.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <cJSON.h>
 #include <lvgl.h>
 #include <time.h>
@@ -40,101 +43,265 @@ private:
     Button volume_up_button_;
     Button volume_down_button_;
 
-    int custom_screen_ = 0; // 0 = Глазки, 1 = Часы и дата, 2 = Погода в Таганроге
+    int custom_screen_ = 0; // 0 = Глазки на весь экран, 1 = Часы и дата, 2 = Погода
     lv_obj_t* overlay_scr_ = nullptr;
+
+    // Объекты для Экрана 1 (большие глазки 128x64)
+    lv_obj_t* eye_l_ = nullptr;
+    lv_obj_t* eye_r_ = nullptr;
+    lv_obj_t* pupil_l_ = nullptr;
+    lv_obj_t* pupil_r_ = nullptr;
+    lv_obj_t* lid_l_ = nullptr;
+    lv_obj_t* lid_r_ = nullptr;
+
+    // Объекты для Экранов 2 и 3 (часы и погода)
     lv_obj_t* title_label_ = nullptr;
     lv_obj_t* main_label_ = nullptr;
     lv_obj_t* sub_label_ = nullptr;
     esp_timer_handle_t ui_timer_ = nullptr;
 
-    std::string weather_temp_ = "--°C";
-    std::string weather_desc_ = "Обновление...";
-    int64_t last_weather_us_ = 0;
+    std::string weather_temp_ = "+15.0 C";
+    std::string weather_desc_ = "Taganrog";
+    bool weather_fetching_ = false;
 
     void InitCustomOverlay() {
         DisplayLockGuard lock(display_);
-        overlay_scr_ = lv_obj_create(lv_screen_active());
+        lv_obj_t* parent = lv_layer_top();
+        overlay_scr_ = lv_obj_create(parent);
         lv_obj_set_size(overlay_scr_, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+        lv_obj_set_pos(overlay_scr_, 0, 0);
         lv_obj_set_style_bg_color(overlay_scr_, lv_color_black(), 0);
         lv_obj_set_style_bg_opa(overlay_scr_, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(overlay_scr_, 0, 0);
-        lv_obj_set_style_pad_all(overlay_scr_, 2, 0);
+        lv_obj_set_style_radius(overlay_scr_, 0, 0);
+        lv_obj_set_style_pad_all(overlay_scr_, 0, 0);
+        lv_obj_clear_flag(overlay_scr_, LV_OBJ_FLAG_SCROLLABLE);
 
+        // Левый и правый большие глаза (38x46 пикселей)
+        eye_l_ = lv_obj_create(overlay_scr_);
+        lv_obj_set_size(eye_l_, 38, 46);
+        lv_obj_set_pos(eye_l_, 17, 9);
+        lv_obj_set_style_bg_color(eye_l_, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(eye_l_, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(eye_l_, 12, 0);
+        lv_obj_set_style_border_width(eye_l_, 0, 0);
+        lv_obj_clear_flag(eye_l_, LV_OBJ_FLAG_SCROLLABLE);
+
+        eye_r_ = lv_obj_create(overlay_scr_);
+        lv_obj_set_size(eye_r_, 38, 46);
+        lv_obj_set_pos(eye_r_, 73, 9);
+        lv_obj_set_style_bg_color(eye_r_, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(eye_r_, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(eye_r_, 12, 0);
+        lv_obj_set_style_border_width(eye_r_, 0, 0);
+        lv_obj_clear_flag(eye_r_, LV_OBJ_FLAG_SCROLLABLE);
+
+        // Блики в глазах
+        pupil_l_ = lv_obj_create(eye_l_);
+        lv_obj_set_size(pupil_l_, 10, 10);
+        lv_obj_set_pos(pupil_l_, 6, 6);
+        lv_obj_set_style_bg_color(pupil_l_, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(pupil_l_, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(pupil_l_, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(pupil_l_, 0, 0);
+
+        pupil_r_ = lv_obj_create(eye_r_);
+        lv_obj_set_size(pupil_r_, 10, 10);
+        lv_obj_set_pos(pupil_r_, 6, 6);
+        lv_obj_set_style_bg_color(pupil_r_, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(pupil_r_, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(pupil_r_, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(pupil_r_, 0, 0);
+
+        // Нижние веки (для улыбки и эмоций)
+        lid_l_ = lv_obj_create(overlay_scr_);
+        lv_obj_set_size(lid_l_, 44, 26);
+        lv_obj_set_pos(lid_l_, 14, 64);
+        lv_obj_set_style_bg_color(lid_l_, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(lid_l_, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(lid_l_, 14, 0);
+        lv_obj_set_style_border_width(lid_l_, 0, 0);
+
+        lid_r_ = lv_obj_create(overlay_scr_);
+        lv_obj_set_size(lid_r_, 44, 26);
+        lv_obj_set_pos(lid_r_, 70, 64);
+        lv_obj_set_style_bg_color(lid_r_, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(lid_r_, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(lid_r_, 14, 0);
+        lv_obj_set_style_border_width(lid_r_, 0, 0);
+
+        // Текстовые поля для Экрана 2 (Часы) и Экрана 3 (Погода)
         title_label_ = lv_label_create(overlay_scr_);
-        lv_obj_align(title_label_, LV_ALIGN_TOP_MID, 0, 2);
+        lv_obj_set_style_text_color(title_label_, lv_color_white(), 0);
+        lv_obj_align(title_label_, LV_ALIGN_TOP_MID, 0, 3);
         lv_label_set_text(title_label_, "");
 
         main_label_ = lv_label_create(overlay_scr_);
+        lv_obj_set_style_text_color(main_label_, lv_color_white(), 0);
         lv_obj_align(main_label_, LV_ALIGN_CENTER, 0, 0);
         lv_label_set_text(main_label_, "");
 
         sub_label_ = lv_label_create(overlay_scr_);
-        lv_obj_align(sub_label_, LV_ALIGN_BOTTOM_MID, 0, -2);
+        lv_obj_set_style_text_color(sub_label_, lv_color_white(), 0);
+        lv_obj_align(sub_label_, LV_ALIGN_BOTTOM_MID, 0, -3);
         lv_label_set_text(sub_label_, "");
 
         lv_obj_add_flag(overlay_scr_, LV_OBJ_FLAG_HIDDEN);
     }
 
-    void FetchWeatherTaganrog() {
+    static void WeatherTask(void* arg) {
+        auto* self = static_cast<CompactWifiBoard*>(arg);
+        std::string url = "https://open-meteo.com";
+        url += "?latitude=47.23&longitude=38.90";
+        url += "&current=temperature_2m,relative_humidity_2m,weather_code";
+
         esp_http_client_config_t config = {};
-        config.url = "https://open-meteo.com";
+        config.url = url.c_str();
         config.crt_bundle_attach = esp_crt_bundle_attach;
         config.timeout_ms = 6000;
 
         esp_http_client_handle_t client = esp_http_client_init(&config);
-        if (!client) return;
-
-        if (esp_http_client_perform(client) == ESP_OK && esp_http_client_get_status_code(client) == 200) {
-            char buf[512] = {0};
-            int len = esp_http_client_read_response(client, buf, sizeof(buf) - 1);
-            if (len > 0) {
-                cJSON* root = cJSON_Parse(buf);
-                if (root) {
-                    cJSON* cur = cJSON_GetObjectItem(root, "current");
-                    if (cur) {
-                        cJSON* t = cJSON_GetObjectItem(cur, "temperature_2m");
-                        cJSON* h = cJSON_GetObjectItem(cur, "relative_humidity_2m");
-                        cJSON* c = cJSON_GetObjectItem(cur, "weather_code");
-                        if (t && cJSON_IsNumber(t)) {
-                            char t_str[24];
-                            snprintf(t_str, sizeof(t_str), "%.1f°C", t->valuedouble);
-                            weather_temp_ = t_str;
+        if (client) {
+            if (esp_http_client_perform(client) == ESP_OK && esp_http_client_get_status_code(client) == 200) {
+                char buf[512] = {0};
+                int len = esp_http_client_read_response(client, buf, sizeof(buf) - 1);
+                if (len > 0) {
+                    cJSON* root = cJSON_Parse(buf);
+                    if (root) {
+                        cJSON* cur = cJSON_GetObjectItem(root, "current");
+                        if (cur) {
+                            cJSON* t = cJSON_GetObjectItem(cur, "temperature_2m");
+                            cJSON* h = cJSON_GetObjectItem(cur, "relative_humidity_2m");
+                            cJSON* c = cJSON_GetObjectItem(cur, "weather_code");
+                            if (t && cJSON_IsNumber(t)) {
+                                char t_str[24];
+                                snprintf(t_str, sizeof(t_str), "%.1f C", t->valuedouble);
+                                self->weather_temp_ = t_str;
+                            }
+                            int code = (c && cJSON_IsNumber(c)) ? c->valueint : 0;
+                            int hum = (h && cJSON_IsNumber(h)) ? h->valueint : 0;
+                            const char* desc = "Clear";
+                            if (code >= 1 && code <= 3) desc = "Cloudy";
+                            else if (code >= 45 && code <= 48) desc = "Fog";
+                            else if (code >= 51 && code <= 67) desc = "Rain";
+                            else if (code >= 71 && code <= 77) desc = "Snow";
+                            else if (code >= 80) desc = "Storm";
+                            char s_str[48];
+                            snprintf(s_str, sizeof(s_str), "%s  H:%d%%", desc, hum);
+                            self->weather_desc_ = s_str;
                         }
-                        int code = (c && cJSON_IsNumber(c)) ? c->valueint : 0;
-                        int hum = (h && cJSON_IsNumber(h)) ? h->valueint : 0;
-                        const char* desc = "Ясно";
-                        if (code >= 1 && code <= 3) desc = "Облачно";
-                        else if (code >= 45 && code <= 48) desc = "Туман";
-                        else if (code >= 51 && code <= 67) desc = "Дождь";
-                        else if (code >= 71 && code <= 77) desc = "Снег";
-                        else if (code >= 80) desc = "Ливень";
-                        char s_str[48];
-                        snprintf(s_str, sizeof(s_str), "%s | Вл:%d%%", desc, hum);
-                        weather_desc_ = s_str;
+                        cJSON_Delete(root);
                     }
-                    cJSON_Delete(root);
                 }
             }
+            esp_http_client_cleanup(client);
         }
-        esp_http_client_cleanup(client);
+        self->weather_fetching_ = false;
+        vTaskDelete(NULL);
     }
+
+    void StartWeatherUpdate() {
+        if (!weather_fetching_) {
+            weather_fetching_ = true;
+            xTaskCreate(WeatherTask, "weather_task", 4096, this, 3, NULL);
+        }
+    }
+    void SetEyesVisible(bool vis) {
+        if (vis) {
+            lv_obj_clear_flag(eye_l_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(eye_r_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(lid_l_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(lid_r_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(title_label_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(main_label_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(sub_label_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(eye_l_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(eye_r_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(lid_l_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(lid_r_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(title_label_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(main_label_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(sub_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    void AnimateEyes(DeviceState state) {
+        static int tick = 0;
+        static int look_x = 0;
+        static int look_y = 0;
+        tick++;
+
+        if (tick % 16 == 0) {
+            look_x = (int)(esp_random() % 13) - 6;
+            look_y = (int)(esp_random() % 7) - 3;
+        }
+
+        bool blink = (tick % 25 == 0);
+        int eh = blink ? 4 : 46;
+        int ey = (blink ? 30 : 9) + look_y;
+        int lx = 17 + look_x;
+        int rx = 73 + look_x;
+
+        lv_obj_set_size(eye_l_, 38, eh);
+        lv_obj_set_size(eye_r_, 38, eh);
+        lv_obj_set_pos(eye_l_, lx, ey);
+        lv_obj_set_pos(eye_r_, rx, ey);
+
+        if (blink) {
+            lv_obj_add_flag(pupil_l_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(pupil_r_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_pos(lid_l_, lx - 3, 64);
+            lv_obj_set_pos(lid_r_, rx - 3, 64);
+            return;
+        }
+
+        lv_obj_clear_flag(pupil_l_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(pupil_r_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(pupil_l_, 6 + look_x / 2, 6 + look_y / 2);
+        lv_obj_set_pos(pupil_r_, 6 + look_x / 2, 6 + look_y / 2);
+
+        if (state == kDeviceStateSpeaking) {
+            // Радостные прищуренные глазки-дуги при разговоре
+            lv_obj_set_pos(lid_l_, lx - 3, ey + 28);
+            lv_obj_set_pos(lid_r_, rx - 3, ey + 28);
+        } else if (state == kDeviceStateListening) {
+            // Заинтересованный взгляд когда слушает
+            lv_obj_set_pos(lid_l_, lx - 3, ey + 34);
+            lv_obj_set_pos(lid_r_, rx - 3, ey + 34);
+        } else {
+            // Обычные большие глазки в режиме ожидания
+            lv_obj_set_pos(lid_l_, lx - 3, 64);
+            lv_obj_set_pos(lid_r_, rx - 3, 64);
+        }
+    }
+
     void UpdateCustomScreenUI() {
         auto& app = Application::GetInstance();
-        if (app.GetDeviceState() != kDeviceStateIdle && custom_screen_ != 0) {
+        DeviceState state = app.GetDeviceState();
+
+        // Пока идёт стартовая настройка Wi-Fi — не закрываем системный экран с кодом
+        if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring || state == kDeviceStateUpgrading) {
+            DisplayLockGuard lock(display_);
+            if (overlay_scr_) lv_obj_add_flag(overlay_scr_, LV_OBJ_FLAG_HIDDEN);
+            return;
+        }
+
+        if (state != kDeviceStateIdle && custom_screen_ != 0) {
             custom_screen_ = 0;
         }
 
         DisplayLockGuard lock(display_);
         if (!overlay_scr_) return;
 
-        if (custom_screen_ == 0) {
-            lv_obj_add_flag(overlay_scr_, LV_OBJ_FLAG_HIDDEN);
-            return;
-        }
-
         lv_obj_clear_flag(overlay_scr_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(overlay_scr_);
 
-        if (custom_screen_ == 1) {
+        if (custom_screen_ == 0) {
+            SetEyesVisible(true);
+            AnimateEyes(state);
+        } else if (custom_screen_ == 1) {
+            SetEyesVisible(false);
             setenv("TZ", "MSK-3", 1);
             tzset();
             time_t now;
@@ -142,7 +309,7 @@ private:
             time(&now);
             localtime_r(&now, &timeinfo);
 
-            lv_label_set_text(title_label_, "Таганрог");
+            lv_label_set_text(title_label_, "TAGANROG");
             if (timeinfo.tm_year > (2020 - 1900)) {
                 char t_buf[16], d_buf[24];
                 strftime(t_buf, sizeof(t_buf), "%H:%M:%S", &timeinfo);
@@ -150,11 +317,12 @@ private:
                 lv_label_set_text(main_label_, t_buf);
                 lv_label_set_text(sub_label_, d_buf);
             } else {
-                lv_label_set_text(main_label_, "--:--");
-                lv_label_set_text(sub_label_, "Синхронизация...");
+                lv_label_set_text(main_label_, "--:--:--");
+                lv_label_set_text(sub_label_, "Sync NTP...");
             }
         } else if (custom_screen_ == 2) {
-            lv_label_set_text(title_label_, "Погода: Таганрог");
+            SetEyesVisible(false);
+            lv_label_set_text(title_label_, "WEATHER");
             lv_label_set_text(main_label_, weather_temp_.c_str());
             lv_label_set_text(sub_label_, weather_desc_.c_str());
         }
@@ -166,9 +334,8 @@ private:
         } else {
             custom_screen_ = (custom_screen_ + 1) % 3;
         }
-        if (custom_screen_ == 2 && (esp_timer_get_time() - last_weather_us_ > 600000000LL || last_weather_us_ == 0)) {
-            last_weather_us_ = esp_timer_get_time();
-            FetchWeatherTaganrog();
+        if (custom_screen_ == 2) {
+            StartWeatherUpdate();
         }
         UpdateCustomScreenUI();
     }
@@ -238,26 +405,22 @@ private:
     }
 
     void InitializeButtons() {
-        // Короткое нажатие (GPIO 14) переключает 3 экрана: Глазки -> Часы -> Погода
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
                 return;
             }
-            if (app.GetDeviceState() != kDeviceStateIdle) {
-                SwitchScreen(0);
-                app.ToggleChatState();
-                return;
-            }
+            SwitchScreen(0);
+            app.ToggleChatState();
+        });
+
+        boot_button_.OnDoubleClick([this]() {
             SwitchScreen();
         });
 
-        // Удержание (GPIO 14) возвращает на глазки и запускает голосовой диалог
         boot_button_.OnLongPress([this]() {
-            auto& app = Application::GetInstance();
-            SwitchScreen(0);
-            app.ToggleChatState();
+            SwitchScreen();
         });
 
         touch_button_.OnPressDown([this]() {
@@ -340,7 +503,6 @@ public:
         InitializeButtons();
         InitializeTools();
 
-        // Устанавливаем безопасную громкость 35%, чтобы голос не прерывался
         GetAudioCodec()->SetOutputVolume(35);
 
         InitCustomOverlay();
@@ -353,7 +515,7 @@ public:
             .name = "ui_screen_timer"
         };
         if (esp_timer_create(&timer_args, &ui_timer_) == ESP_OK) {
-            esp_timer_start_periodic(ui_timer_, 1000000);
+            esp_timer_start_periodic(ui_timer_, 150000); // Плавная анимация глазок (~7 кадров/сек)
         }
     }
 
