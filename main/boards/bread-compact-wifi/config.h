@@ -34,6 +34,10 @@
 #define VOLUME_UP_BUTTON_GPIO   GPIO_NUM_NC
 #define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_NC
 
+// Пин управления нагрузкой в v2.6.0
+#define LAMP_GPIO               GPIO_NUM_NC
+
+// OLED-дисплей SSD1306 128x64 (I2C)
 #define DISPLAY_SDA_PIN GPIO_NUM_8
 #define DISPLAY_SCL_PIN GPIO_NUM_9
 #define DISPLAY_WIDTH   128
@@ -51,5 +55,7 @@
 
 #define DISPLAY_MIRROR_X true
 #define DISPLAY_MIRROR_Y true
+#define DISPLAY_OFFSET_X 0
+#define DISPLAY_OFFSET_Y 0
 
 #endif // _BOARD_CONFIG_H_
