@@ -43,10 +43,9 @@ private:
     Button volume_up_button_;
     Button volume_down_button_;
 
-    int custom_screen_ = 0; // 0 = Глазки на весь экран, 1 = Часы и дата, 2 = Погода
+    int custom_screen_ = 0; // 0 = Глазки, 1 = Часы и дата, 2 = Погода в Таганроге
     lv_obj_t* overlay_scr_ = nullptr;
 
-    // Объекты для Экрана 1 (большие глазки 128x64)
     lv_obj_t* eye_l_ = nullptr;
     lv_obj_t* eye_r_ = nullptr;
     lv_obj_t* pupil_l_ = nullptr;
@@ -54,15 +53,18 @@ private:
     lv_obj_t* lid_l_ = nullptr;
     lv_obj_t* lid_r_ = nullptr;
 
-    // Объекты для Экранов 2 и 3 (часы и погода)
     lv_obj_t* title_label_ = nullptr;
     lv_obj_t* main_label_ = nullptr;
     lv_obj_t* sub_label_ = nullptr;
     esp_timer_handle_t ui_timer_ = nullptr;
 
-    std::string weather_temp_ = "+15.0 C";
-    std::string weather_desc_ = "Taganrog";
+    std::string weather_temp_ = "--.- C";
+    std::string weather_desc_ = "Loading...";
     bool weather_fetching_ = false;
+    int64_t last_weather_us_ = 0;
+
+    lv_color_t ColBg() { return lv_color_white(); }
+    lv_color_t ColFg() { return lv_color_black(); }
 
     void InitCustomOverlay() {
         DisplayLockGuard lock(display_);
@@ -70,18 +72,17 @@ private:
         overlay_scr_ = lv_obj_create(parent);
         lv_obj_set_size(overlay_scr_, DISPLAY_WIDTH, DISPLAY_HEIGHT);
         lv_obj_set_pos(overlay_scr_, 0, 0);
-        lv_obj_set_style_bg_color(overlay_scr_, lv_color_black(), 0);
+        lv_obj_set_style_bg_color(overlay_scr_, ColBg(), 0);
         lv_obj_set_style_bg_opa(overlay_scr_, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(overlay_scr_, 0, 0);
         lv_obj_set_style_radius(overlay_scr_, 0, 0);
         lv_obj_set_style_pad_all(overlay_scr_, 0, 0);
         lv_obj_clear_flag(overlay_scr_, LV_OBJ_FLAG_SCROLLABLE);
 
-        // Левый и правый большие глаза (38x46 пикселей)
         eye_l_ = lv_obj_create(overlay_scr_);
         lv_obj_set_size(eye_l_, 38, 46);
         lv_obj_set_pos(eye_l_, 17, 9);
-        lv_obj_set_style_bg_color(eye_l_, lv_color_white(), 0);
+        lv_obj_set_style_bg_color(eye_l_, ColFg(), 0);
         lv_obj_set_style_bg_opa(eye_l_, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(eye_l_, 12, 0);
         lv_obj_set_style_border_width(eye_l_, 0, 0);
@@ -90,17 +91,16 @@ private:
         eye_r_ = lv_obj_create(overlay_scr_);
         lv_obj_set_size(eye_r_, 38, 46);
         lv_obj_set_pos(eye_r_, 73, 9);
-        lv_obj_set_style_bg_color(eye_r_, lv_color_white(), 0);
+        lv_obj_set_style_bg_color(eye_r_, ColFg(), 0);
         lv_obj_set_style_bg_opa(eye_r_, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(eye_r_, 12, 0);
         lv_obj_set_style_border_width(eye_r_, 0, 0);
         lv_obj_clear_flag(eye_r_, LV_OBJ_FLAG_SCROLLABLE);
 
-        // Блики в глазах
         pupil_l_ = lv_obj_create(eye_l_);
         lv_obj_set_size(pupil_l_, 10, 10);
         lv_obj_set_pos(pupil_l_, 6, 6);
-        lv_obj_set_style_bg_color(pupil_l_, lv_color_black(), 0);
+        lv_obj_set_style_bg_color(pupil_l_, ColBg(), 0);
         lv_obj_set_style_bg_opa(pupil_l_, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(pupil_l_, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_border_width(pupil_l_, 0, 0);
@@ -108,16 +108,15 @@ private:
         pupil_r_ = lv_obj_create(eye_r_);
         lv_obj_set_size(pupil_r_, 10, 10);
         lv_obj_set_pos(pupil_r_, 6, 6);
-        lv_obj_set_style_bg_color(pupil_r_, lv_color_black(), 0);
+        lv_obj_set_style_bg_color(pupil_r_, ColBg(), 0);
         lv_obj_set_style_bg_opa(pupil_r_, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(pupil_r_, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_border_width(pupil_r_, 0, 0);
 
-        // Нижние веки (для улыбки и эмоций)
         lid_l_ = lv_obj_create(overlay_scr_);
         lv_obj_set_size(lid_l_, 44, 26);
         lv_obj_set_pos(lid_l_, 14, 64);
-        lv_obj_set_style_bg_color(lid_l_, lv_color_black(), 0);
+        lv_obj_set_style_bg_color(lid_l_, ColBg(), 0);
         lv_obj_set_style_bg_opa(lid_l_, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(lid_l_, 14, 0);
         lv_obj_set_style_border_width(lid_l_, 0, 0);
@@ -125,24 +124,23 @@ private:
         lid_r_ = lv_obj_create(overlay_scr_);
         lv_obj_set_size(lid_r_, 44, 26);
         lv_obj_set_pos(lid_r_, 70, 64);
-        lv_obj_set_style_bg_color(lid_r_, lv_color_black(), 0);
+        lv_obj_set_style_bg_color(lid_r_, ColBg(), 0);
         lv_obj_set_style_bg_opa(lid_r_, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(lid_r_, 14, 0);
         lv_obj_set_style_border_width(lid_r_, 0, 0);
 
-        // Текстовые поля для Экрана 2 (Часы) и Экрана 3 (Погода)
         title_label_ = lv_label_create(overlay_scr_);
-        lv_obj_set_style_text_color(title_label_, lv_color_white(), 0);
+        lv_obj_set_style_text_color(title_label_, ColFg(), 0);
         lv_obj_align(title_label_, LV_ALIGN_TOP_MID, 0, 3);
         lv_label_set_text(title_label_, "");
 
         main_label_ = lv_label_create(overlay_scr_);
-        lv_obj_set_style_text_color(main_label_, lv_color_white(), 0);
+        lv_obj_set_style_text_color(main_label_, ColFg(), 0);
         lv_obj_align(main_label_, LV_ALIGN_CENTER, 0, 0);
         lv_label_set_text(main_label_, "");
 
         sub_label_ = lv_label_create(overlay_scr_);
-        lv_obj_set_style_text_color(sub_label_, lv_color_white(), 0);
+        lv_obj_set_style_text_color(sub_label_, ColFg(), 0);
         lv_obj_align(sub_label_, LV_ALIGN_BOTTOM_MID, 0, -3);
         lv_label_set_text(sub_label_, "");
 
@@ -158,12 +156,14 @@ private:
         esp_http_client_config_t config = {};
         config.url = url.c_str();
         config.crt_bundle_attach = esp_crt_bundle_attach;
-        config.timeout_ms = 6000;
+        config.timeout_ms = 8000;
 
         esp_http_client_handle_t client = esp_http_client_init(&config);
         if (client) {
-            if (esp_http_client_perform(client) == ESP_OK && esp_http_client_get_status_code(client) == 200) {
-                char buf[512] = {0};
+            esp_err_t err = esp_http_client_perform(client);
+            int status = esp_http_client_get_status_code(client);
+            if (err == ESP_OK && status == 200) {
+                char buf[640] = {0};
                 int len = esp_http_client_read_response(client, buf, sizeof(buf) - 1);
                 if (len > 0) {
                     cJSON* root = cJSON_Parse(buf);
@@ -193,6 +193,10 @@ private:
                         cJSON_Delete(root);
                     }
                 }
+            } else {
+                char err_str[32];
+                snprintf(err_str, sizeof(err_str), "HTTP %d", status);
+                self->weather_desc_ = err_str;
             }
             esp_http_client_cleanup(client);
         }
@@ -203,6 +207,7 @@ private:
     void StartWeatherUpdate() {
         if (!weather_fetching_) {
             weather_fetching_ = true;
+            last_weather_us_ = esp_timer_get_time();
             xTaskCreate(WeatherTask, "weather_task", 4096, this, 3, NULL);
         }
     }
@@ -262,15 +267,12 @@ private:
         lv_obj_set_pos(pupil_r_, 6 + look_x / 2, 6 + look_y / 2);
 
         if (state == kDeviceStateSpeaking) {
-            // Радостные прищуренные глазки-дуги при разговоре
             lv_obj_set_pos(lid_l_, lx - 3, ey + 28);
             lv_obj_set_pos(lid_r_, rx - 3, ey + 28);
         } else if (state == kDeviceStateListening) {
-            // Заинтересованный взгляд когда слушает
             lv_obj_set_pos(lid_l_, lx - 3, ey + 34);
             lv_obj_set_pos(lid_r_, rx - 3, ey + 34);
         } else {
-            // Обычные большие глазки в режиме ожидания
             lv_obj_set_pos(lid_l_, lx - 3, 64);
             lv_obj_set_pos(lid_r_, rx - 3, 64);
         }
@@ -280,11 +282,14 @@ private:
         auto& app = Application::GetInstance();
         DeviceState state = app.GetDeviceState();
 
-        // Пока идёт стартовая настройка Wi-Fi — не закрываем системный экран с кодом
         if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring || state == kDeviceStateUpgrading) {
             DisplayLockGuard lock(display_);
             if (overlay_scr_) lv_obj_add_flag(overlay_scr_, LV_OBJ_FLAG_HIDDEN);
             return;
+        }
+
+        if (last_weather_us_ == 0 && state == kDeviceStateIdle) {
+            StartWeatherUpdate();
         }
 
         if (state != kDeviceStateIdle && custom_screen_ != 0) {
@@ -334,7 +339,7 @@ private:
         } else {
             custom_screen_ = (custom_screen_ + 1) % 3;
         }
-        if (custom_screen_ == 2) {
+        if (custom_screen_ == 2 && (esp_timer_get_time() - last_weather_us_ > 600000000LL)) {
             StartWeatherUpdate();
         }
         UpdateCustomScreenUI();
@@ -411,6 +416,8 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            // При нажатии кнопки возвращаем микрофон, если он был отключён во время радио
+            GetAudioCodec()->EnableInput(true);
             SwitchScreen(0);
             app.ToggleChatState();
         });
@@ -424,6 +431,7 @@ private:
         });
 
         touch_button_.OnPressDown([this]() {
+            GetAudioCodec()->EnableInput(true);
             SwitchScreen(0);
             Application::GetInstance().StartListening();
         });
@@ -472,13 +480,40 @@ private:
                 return true;
             });
 
+        // 3 проверенные радиостанции: 0 = Монте-Карло, 1 = Ретро FM, 2 = Радио Рекорд
+        mcp_server.AddTool("self.radio.station",
+            "Play Russian radio station by index: 0 = Monte Carlo, 1 = Retro FM, 2 = Radio Record.",
+            PropertyList({
+                Property("index", kPropertyTypeInteger)
+            }),
+            [this](const PropertyList& properties) -> ReturnValue {
+                int idx = properties["index"].value<int>();
+                std::string stream_url = "";
+                if (idx == 0) {
+                    stream_url = "http://hostingradio.ru";
+                    stream_url += ":8000/montecarlo128.mp3";
+                } else if (idx == 1) {
+                    stream_url = "http://streamr.ru";
+                    stream_url += ":8043/retro256.mp3";
+                } else {
+                    stream_url = "http://hostingradio.ru";
+                    stream_url += "/rr_main96.aacp";
+                }
+                // Отключаем микрофон при включении радио
+                GetAudioCodec()->EnableInput(false);
+                RadioPlayer::GetInstance().Play(stream_url);
+                return true;
+            });
+
         mcp_server.AddTool("self.radio.play",
             "Play online internet radio stream by direct HTTP MP3 URL.",
             PropertyList({
                 Property("url", kPropertyTypeString)
             }),
-            [](const PropertyList& properties) -> ReturnValue {
+            [this](const PropertyList& properties) -> ReturnValue {
                 std::string url = properties["url"].value<std::string>();
+                // Отключаем микрофон при включении радио
+                GetAudioCodec()->EnableInput(false);
                 RadioPlayer::GetInstance().Play(url);
                 return true;
             });
@@ -486,8 +521,10 @@ private:
         mcp_server.AddTool("self.radio.stop",
             "Stop playing online internet radio stream.",
             PropertyList(),
-            [](const PropertyList& properties) -> ReturnValue {
+            [this](const PropertyList& properties) -> ReturnValue {
                 RadioPlayer::GetInstance().Stop();
+                // Включаем микрофон обратно после остановки радио
+                GetAudioCodec()->EnableInput(true);
                 return true;
             });
     }
@@ -515,7 +552,7 @@ public:
             .name = "ui_screen_timer"
         };
         if (esp_timer_create(&timer_args, &ui_timer_) == ESP_OK) {
-            esp_timer_start_periodic(ui_timer_, 150000); // Плавная анимация глазок (~7 кадров/сек)
+            esp_timer_start_periodic(ui_timer_, 150000);
         }
     }
 
