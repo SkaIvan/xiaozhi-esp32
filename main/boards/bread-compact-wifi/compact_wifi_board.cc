@@ -118,7 +118,6 @@ private:
         }
         esp_http_client_cleanup(client);
     }
-
     void UpdateCustomScreenUI() {
         auto& app = Application::GetInstance();
         if (app.GetDeviceState() != kDeviceStateIdle && custom_screen_ != 0) {
@@ -173,6 +172,7 @@ private:
         }
         UpdateCustomScreenUI();
     }
+
     void InitializeDisplayI2c() {
         i2c_master_bus_config_t bus_config = {
             .i2c_port = (i2c_port_t)0,
@@ -294,7 +294,6 @@ private:
             GetDisplay()->ShowNotification(Lang::Strings::MUTED);
         });
     }
-
     void InitializeTools() {
         static LampController lamp(LAMP_GPIO);
         auto& mcp_server = McpServer::GetInstance();
@@ -366,7 +365,7 @@ public:
     virtual AudioCodec* GetAudioCodec() override {
 #ifdef AUDIO_I2S_METHOD_SIMPLEX
         static NoAudioCodecSimplex audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
-            AUDIO_I2S_SPK_BCLK, AUDIO_I2S_SPK_LRCK, AUDIO_I2S_SPK_DOUT, AUDIO_I2S_MIC_SCK, AUDIO_I2S_MIC_WS, AUDIO_I2S_MIC_DIN);
+            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT, AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
 #else
         static NoAudioCodecDuplex audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN);
