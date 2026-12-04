@@ -31,7 +31,7 @@ jobs:
         id: select
         shell: bash
         run: |
-          echo 'variants=[{"board":"bread-compact-wifi","name":"bread-compact-wifi-128x64","ci_build_options":{"sdkconfig_append":["CONFIG_SR_WN_WN9_ALEXA=y"]}}]' >> "$GITHUB_OUTPUT"
+          echo 'variants=[{"board":"bread-compact-wifi","name":"bread-compact-wifi-128x64"}]' >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.ci_name || matrix.full_name }}
@@ -53,14 +53,9 @@ jobs:
         env:
           BOARD: ${{ matrix.board }}
           VARIANT: ${{ matrix.name }}
-          BUILD_OPTIONS_JSON: ${{ toJSON(matrix.ci_build_options) }}
         run: |
           source "$IDF_PATH/export.sh"
-          OPTIONS=()
-          if [[ "$BUILD_OPTIONS_JSON" != "null" && -n "$BUILD_OPTIONS_JSON" ]]; then
-            OPTIONS+=(--build-options-json "$BUILD_OPTIONS_JSON")
-          fi
-          python scripts/build.py "$BOARD" --name "$VARIANT" "${OPTIONS[@]}"
+          python scripts/build.py "$BOARD" --name "$VARIANT"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
