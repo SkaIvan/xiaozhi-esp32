@@ -16,7 +16,6 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_http_client.h>
-#include <esp_crt_bundle.h>
 #include <esp_timer.h>
 #include <esp_random.h>
 #include <freertos/FreeRTOS.h>
@@ -149,14 +148,13 @@ private:
 
     static void WeatherTask(void* arg) {
         auto* self = static_cast<CompactWifiBoard*>(arg);
-        std::string url = "https://open-meteo.com";
-        url += "?latitude=47.23&longitude=38.90";
+        std::string url = "http://open-meteo.com";
+        url += "/v1/forecast?latitude=47.23&longitude=38.90";
         url += "&current=temperature_2m,relative_humidity_2m,weather_code";
 
         esp_http_client_config_t config = {};
         config.url = url.c_str();
-        config.crt_bundle_attach = esp_crt_bundle_attach;
-        config.timeout_ms = 8000;
+        config.timeout_ms = 6000;
 
         esp_http_client_handle_t client = esp_http_client_init(&config);
         if (client) {
@@ -208,7 +206,7 @@ private:
         if (!weather_fetching_) {
             weather_fetching_ = true;
             last_weather_us_ = esp_timer_get_time();
-            xTaskCreate(WeatherTask, "weather_task", 4096, this, 3, NULL);
+            xTaskCreate(WeatherTask, "weather_task", 8192, this, 2, NULL);
         }
     }
     void SetEyesVisible(bool vis) {
@@ -288,7 +286,8 @@ private:
             return;
         }
 
-        if (last_weather_us_ == 0 && state == kDeviceStateIdle) {
+        // Ждём 20 секунд после запуска, чтобы Wi-Fi и облако Xiaozhi стабилизировались
+        if (last_weather_us_ == 0 && state == kDeviceStateIdle && esp_timer_get_time() > 20000000LL) {
             StartWeatherUpdate();
         }
 
@@ -416,7 +415,6 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
-            // При нажатии кнопки возвращаем микрофон, если он был отключён во время радио
             GetAudioCodec()->EnableInput(true);
             SwitchScreen(0);
             app.ToggleChatState();
@@ -499,7 +497,6 @@ private:
                     stream_url = "http://hostingradio.ru";
                     stream_url += "/rr_main96.aacp";
                 }
-                // Отключаем микрофон при включении радио
                 GetAudioCodec()->EnableInput(false);
                 RadioPlayer::GetInstance().Play(stream_url);
                 return true;
@@ -512,7 +509,6 @@ private:
             }),
             [this](const PropertyList& properties) -> ReturnValue {
                 std::string url = properties["url"].value<std::string>();
-                // Отключаем микрофон при включении радио
                 GetAudioCodec()->EnableInput(false);
                 RadioPlayer::GetInstance().Play(url);
                 return true;
@@ -523,7 +519,6 @@ private:
             PropertyList(),
             [this](const PropertyList& properties) -> ReturnValue {
                 RadioPlayer::GetInstance().Stop();
-                // Включаем микрофон обратно после остановки радио
                 GetAudioCodec()->EnableInput(true);
                 return true;
             });
