@@ -6,7 +6,6 @@
 #include "button.h"
 #include "config.h"
 #include "mcp_server.h"
-#include "radio_player.h"
 #include "lamp_controller.h"
 #include "led/single_led.h"
 #include "assets/lang_config.h"
@@ -24,8 +23,6 @@
 #include <lvgl.h>
 #include <time.h>
 #include <sys/time.h>
-#include <algorithm>
-#include <cctype>
 
 #ifdef SH1106
 #include <esp_lcd_panel_sh1106.h>
@@ -44,7 +41,7 @@ private:
     Button volume_up_button_;
     Button volume_down_button_;
 
-    int custom_screen_ = 0; // 0 = Глазки, 1 = Часы и дата, 2 = Погода в Таганроге
+    int custom_screen_ = 0; // 0 = Глазки, 1 = Часы на весь экран, 2 = Погода в Таганроге
     lv_obj_t* overlay_scr_ = nullptr;
 
     lv_obj_t* eye_l_ = nullptr;
@@ -63,10 +60,6 @@ private:
     std::string weather_desc_ = "Loading...";
     bool weather_fetching_ = false;
     int64_t last_weather_us_ = 0;
-
-    bool radio_active_ = false;
-    bool radio_pending_ = false;
-    int current_station_ = 0; // 0 = Монте-Карло, 1 = Ретро FM, 2 = Радио Рекорд
 
     lv_color_t ColBg() { return lv_color_white(); }
     lv_color_t ColFg() { return lv_color_black(); }
@@ -136,17 +129,17 @@ private:
 
         title_label_ = lv_label_create(overlay_scr_);
         lv_obj_set_style_text_color(title_label_, ColFg(), 0);
-        lv_obj_align(title_label_, LV_ALIGN_TOP_MID, 0, 3);
+        lv_obj_align(title_label_, LV_ALIGN_TOP_MID, 0, 2);
         lv_label_set_text(title_label_, "");
 
         main_label_ = lv_label_create(overlay_scr_);
         lv_obj_set_style_text_color(main_label_, ColFg(), 0);
-        lv_obj_align(main_label_, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_align(main_label_, LV_ALIGN_CENTER, 0, -4);
         lv_label_set_text(main_label_, "");
 
         sub_label_ = lv_label_create(overlay_scr_);
         lv_obj_set_style_text_color(sub_label_, ColFg(), 0);
-        lv_obj_align(sub_label_, LV_ALIGN_BOTTOM_MID, 0, -3);
+        lv_obj_align(sub_label_, LV_ALIGN_BOTTOM_MID, 0, -2);
         lv_label_set_text(sub_label_, "");
 
         lv_obj_add_flag(overlay_scr_, LV_OBJ_FLAG_HIDDEN);
@@ -278,7 +271,7 @@ private:
         lv_obj_set_pos(pupil_l_, 6 + look_x / 2, 6 + look_y / 2);
         lv_obj_set_pos(pupil_r_, 6 + look_x / 2, 6 + look_y / 2);
 
-        if (state == kDeviceStateSpeaking || radio_active_) {
+        if (state == kDeviceStateSpeaking) {
             lv_obj_set_pos(lid_l_, lx - 3, ey + 28);
             lv_obj_set_pos(lid_r_, rx - 3, ey + 28);
         } else if (state == kDeviceStateListening) {
@@ -290,56 +283,9 @@ private:
         }
     }
 
-    void StartRadioNow(int idx) {
-        if (idx < 0 || idx > 2) idx = 0;
-        current_station_ = idx;
-        radio_pending_ = false;
-        radio_active_ = true;
-
-        auto codec = GetAudioCodec();
-        codec->EnableInput(false);
-        codec->EnableOutput(true);
-
-        std::string url = "";
-        if (current_station_ == 0) {
-            url = "http://montecarlo.";
-            url += "hostingradio.ru:8000/montecarlo128.mp3";
-        } else if (current_station_ == 1) {
-            url = "http://retroserver.";
-            url += "streamr.ru:8043/retro256.mp3";
-        } else {
-            url = "http://radiorecord.";
-            url += "hostingradio.ru/rr_main128.mp3";
-        }
-        RadioPlayer::GetInstance().Play(url);
-    }
-
-    void StopRadio() {
-        radio_pending_ = false;
-        radio_active_ = false;
-        RadioPlayer::GetInstance().Stop();
-        GetAudioCodec()->EnableInput(true);
-    }
-
     void UpdateCustomScreenUI() {
         auto& app = Application::GetInstance();
         DeviceState state = app.GetDeviceState();
-
-        // Ждём, пока вы сами завершите сессию разговора (state станет Idle), и сразу запускаем заказанное радио!
-        if (radio_pending_ && state == kDeviceStateIdle) {
-            StartRadioNow(current_station_);
-        }
-
-        // Пока играет радио — удерживаем микрофон выключенным и динамик включённым
-        if (radio_active_) {
-            auto codec = GetAudioCodec();
-            if (codec->input_enabled()) {
-                codec->EnableInput(false);
-            }
-            if (!codec->output_enabled()) {
-                codec->EnableOutput(true);
-            }
-        }
 
         if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring || state == kDeviceStateUpgrading) {
             DisplayLockGuard lock(display_);
@@ -365,7 +311,10 @@ private:
             SetEyesVisible(true);
             AnimateEyes(state);
         } else if (custom_screen_ == 1) {
+            // Часы во весь экран: крупное время сверху/по центру и дата внизу
             SetEyesVisible(false);
+            lv_obj_add_flag(title_label_, LV_OBJ_FLAG_HIDDEN);
+
             setenv("TZ", "UTC0", 1);
             tzset();
             time_t now;
@@ -373,20 +322,28 @@ private:
             time(&now);
             localtime_r(&now, &timeinfo);
 
-            lv_label_set_text(title_label_, "TAGANROG");
+            // Масштабируем время в 2 раза на весь экран
+            lv_obj_set_style_transform_pivot_x(main_label_, LV_PCT(50), 0);
+            lv_obj_set_style_transform_pivot_y(main_label_, LV_PCT(50), 0);
+            lv_obj_set_style_transform_scale(main_label_, 512, 0);
+            lv_obj_align(main_label_, LV_ALIGN_TOP_MID, 0, 14);
+
             if (timeinfo.tm_year > (2020 - 1900)) {
                 char t_buf[16], d_buf[24];
-                strftime(t_buf, sizeof(t_buf), "%H:%M:%S", &timeinfo);
+                strftime(t_buf, sizeof(t_buf), "%H:%M", &timeinfo);
                 strftime(d_buf, sizeof(d_buf), "%d.%m.%Y", &timeinfo);
                 lv_label_set_text(main_label_, t_buf);
                 lv_label_set_text(sub_label_, d_buf);
             } else {
-                lv_label_set_text(main_label_, "--:--:--");
+                lv_label_set_text(main_label_, "--:--");
                 lv_label_set_text(sub_label_, "Sync NTP...");
             }
         } else if (custom_screen_ == 2) {
             SetEyesVisible(false);
-            lv_label_set_text(title_label_, "WEATHER");
+            lv_obj_set_style_transform_scale(main_label_, 384, 0);
+            lv_obj_align(main_label_, LV_ALIGN_CENTER, 0, 0);
+
+            lv_label_set_text(title_label_, "TAGANROG");
             lv_label_set_text(main_label_, weather_temp_.c_str());
             lv_label_set_text(sub_label_, weather_desc_.c_str());
         }
@@ -467,46 +424,26 @@ private:
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
     }
-
     void InitializeButtons() {
-        // 1 короткий тап: если радио играет — выключает его; иначе запускает/завершает чат-сессию
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
                 return;
             }
-            if (radio_active_) {
-                StopRadio();
-                SwitchScreen(0);
-                return;
-            }
-            GetAudioCodec()->EnableInput(true);
             SwitchScreen(0);
             app.ToggleChatState();
         });
 
-        // Двойной тап: переключение экранов (Глазки -> Часы -> Погода)
         boot_button_.OnDoubleClick([this]() {
             SwitchScreen();
         });
 
-        // Удержание кнопки: включить/выключить радио напрямую (и отключить микрофон)
         boot_button_.OnLongPress([this]() {
-            auto& app = Application::GetInstance();
-            if (app.GetDeviceState() != kDeviceStateIdle) {
-                return;
-            }
-            if (radio_active_) {
-                StopRadio();
-            } else {
-                StartRadioNow(current_station_);
-            }
+            SwitchScreen();
         });
 
         touch_button_.OnPressDown([this]() {
-            if (radio_active_) StopRadio();
-            GetAudioCodec()->EnableInput(true);
             SwitchScreen(0);
             Application::GetInstance().StartListening();
         });
@@ -553,48 +490,6 @@ private:
             [this](const PropertyList& properties) -> ReturnValue {
                 int scr = properties["screen"].value<int>();
                 SwitchScreen(scr);
-                return true;
-            });
-
-        mcp_server.AddTool("self.radio.station",
-            "Select and queue Russian radio station after chat ends: 0 = Monte Carlo, 1 = Retro FM, 2 = Radio Record.",
-            PropertyList({
-                Property("index", kPropertyTypeInteger)
-            }),
-            [this](const PropertyList& properties) -> ReturnValue {
-                int idx = properties["index"].value<int>();
-                if (idx < 0 || idx > 2) idx = 0;
-                current_station_ = idx;
-                radio_pending_ = true;
-                return true;
-            });
-
-        mcp_server.AddTool("self.radio.play",
-            "Play online internet radio stream after chat ends (Monte Carlo, Retro FM, Radio Record).",
-            PropertyList({
-                Property("url", kPropertyTypeString)
-            }),
-            [this](const PropertyList& properties) -> ReturnValue {
-                std::string url = properties["url"].value<std::string>();
-                std::string low = url;
-                std::transform(low.begin(), low.end(), low.begin(), ::tolower);
-
-                if (low.find("retro") != std::string::npos || low.find("ретро") != std::string::npos) {
-                    current_station_ = 1;
-                } else if (low.find("record") != std::string::npos || low.find("рекорд") != std::string::npos) {
-                    current_station_ = 2;
-                } else if (low.find("monte") != std::string::npos || low.find("монте") != std::string::npos) {
-                    current_station_ = 0;
-                }
-                radio_pending_ = true;
-                return true;
-            });
-
-        mcp_server.AddTool("self.radio.stop",
-            "Stop playing online internet radio stream.",
-            PropertyList(),
-            [this](const PropertyList& properties) -> ReturnValue {
-                StopRadio();
                 return true;
             });
     }
@@ -648,5 +543,3 @@ public:
 };
 
 DECLARE_BOARD(CompactWifiBoard);
-
-
