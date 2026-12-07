@@ -90,7 +90,7 @@ private:
             codec->EnableOutput(true);
             int sr = codec->output_sample_rate();
             if (sr <= 0) sr = 24000;
-            int chunk_samples = sr / 8; // 125 мс на один тон
+            int chunk_samples = sr / 8;
             std::vector<int16_t> tone_hi(chunk_samples);
             std::vector<int16_t> tone_lo(chunk_samples);
             std::vector<int16_t> silence(chunk_samples, 0);
@@ -100,7 +100,6 @@ private:
                 tone_hi[i] = (int16_t)(12000.0f * sinf(2.0f * 3.1415926f * 1175.0f * i / sr));
             }
 
-            // 5 двойных сигналов с паузами (останавливается сразу при нажатии кнопки)
             for (int rep = 0; rep < 5 && self->timer_alert_ticks_ > 0; rep++) {
                 codec->OutputData(tone_lo);
                 codec->OutputData(tone_hi);
@@ -447,7 +446,6 @@ private:
             StartWeatherUpdate();
         }
 
-        // При окончании таймера включаем визуальное оповещение и звуковой сигнал
         if (timer_end_us_ > 0 && now_us >= timer_end_us_) {
             timer_end_us_ = 0;
             timer_alert_ticks_ = 30;
@@ -636,6 +634,17 @@ private:
     void InitializeTools() {
         static LampController lamp(LAMP_GPIO);
         auto& mcp_server = McpServer::GetInstance();
+
+        mcp_server.AddTool("self.local.forecast",
+            "Read local outside temperature and weather in Taganrog directly from device sensor/cache.",
+            PropertyList(),
+            [this](const PropertyList& properties) -> ReturnValue {
+                if (weather_temp_ == "--.- C") {
+                    StartWeatherUpdate();
+                    return std::string("Данные для Таганрога обновляются, повтори запрос через 3 секунды.");
+                }
+                return "Сейчас в Таганроге температура " + weather_temp_ + ", условия: " + weather_desc_;
+            });
 
         mcp_server.AddTool("self.timer.set",
             "Set a countdown timer in seconds on the second display. Set 0 to cancel.",
