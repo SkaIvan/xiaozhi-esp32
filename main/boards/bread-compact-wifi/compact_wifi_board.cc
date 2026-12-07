@@ -24,6 +24,8 @@
 #include <time.h>
 #include <sys/time.h>
 #include <cstring>
+#include <cmath>
+#include <vector>
 
 #ifdef SH1106
 #include <esp_lcd_panel_sh1106.h>
@@ -76,9 +78,46 @@ private:
 
     int64_t timer_end_us_ = 0;
     int timer_alert_ticks_ = 0;
+    bool timer_beeping_ = false;
 
     lv_color_t ColBg() { return lv_color_white(); }
     lv_color_t ColFg() { return lv_color_black(); }
+
+    static void TimerBeepTask(void* arg) {
+        auto* self = static_cast<CompactWifiBoard*>(arg);
+        auto codec = self->GetAudioCodec();
+        if (codec) {
+            codec->EnableOutput(true);
+            int sr = codec->output_sample_rate();
+            if (sr <= 0) sr = 24000;
+            int chunk_samples = sr / 8; // 125 мс на один тон
+            std::vector<int16_t> tone_hi(chunk_samples);
+            std::vector<int16_t> tone_lo(chunk_samples);
+            std::vector<int16_t> silence(chunk_samples, 0);
+
+            for (int i = 0; i < chunk_samples; i++) {
+                tone_lo[i] = (int16_t)(12000.0f * sinf(2.0f * 3.1415926f * 880.0f * i / sr));
+                tone_hi[i] = (int16_t)(12000.0f * sinf(2.0f * 3.1415926f * 1175.0f * i / sr));
+            }
+
+            // 5 двойных сигналов с паузами (останавливается сразу при нажатии кнопки)
+            for (int rep = 0; rep < 5 && self->timer_alert_ticks_ > 0; rep++) {
+                codec->OutputData(tone_lo);
+                codec->OutputData(tone_hi);
+                codec->OutputData(silence);
+                vTaskDelay(pdMS_TO_TICKS(150));
+            }
+        }
+        self->timer_beeping_ = false;
+        vTaskDelete(NULL);
+    }
+
+    void StartTimerAlarmSound() {
+        if (!timer_beeping_) {
+            timer_beeping_ = true;
+            xTaskCreate(TimerBeepTask, "timer_beep", 4096, this, 4, NULL);
+        }
+    }
 
     static void Disp2FlushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
         auto* self = static_cast<CompactWifiBoard*>(lv_display_get_user_data(disp));
@@ -336,7 +375,7 @@ private:
         static int look_y = 0;
         tick++;
 
-        if (night_sleep && state == kDeviceStateIdle) {
+        if (night_sleep && state == kDeviceStateIdle && timer_alert_ticks_ == 0) {
             lv_obj_set_size(eye_l_, 38, 12);
             lv_obj_set_size(eye_r_, 38, 12);
             lv_obj_set_pos(eye_l_, 17, 28);
@@ -381,7 +420,7 @@ private:
         lv_obj_set_pos(pupil_l_, 6 + look_x / 2, 6 + look_y / 2);
         lv_obj_set_pos(pupil_r_, 6 + look_x / 2, 6 + look_y / 2);
 
-        if (state == kDeviceStateSpeaking) {
+        if (state == kDeviceStateSpeaking || timer_alert_ticks_ > 0) {
             lv_obj_set_pos(lid_l_, lx - 3, ey + 28);
             lv_obj_set_pos(lid_r_, rx - 3, ey + 28);
             lv_obj_set_pos(top_lid_l_, lx - 3, -30);
@@ -408,9 +447,11 @@ private:
             StartWeatherUpdate();
         }
 
+        // При окончании таймера включаем визуальное оповещение и звуковой сигнал
         if (timer_end_us_ > 0 && now_us >= timer_end_us_) {
             timer_end_us_ = 0;
             timer_alert_ticks_ = 30;
+            StartTimerAlarmSound();
         }
 
         setenv("TZ", "UTC0", 1);
